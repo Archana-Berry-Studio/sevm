@@ -68,9 +68,30 @@ sevm/
             └── vue.global.prod.js
 ```
 
+## Picking an engine build
+
+The canonical `E:/bcf/mochiberry/build_manual/mbjs.exe` is rewritten by other
+processes on this host, and a build linked **without**
+`-Wl,--export-all-symbols` cannot resolve `MBJS_*` — every plugin then dies
+with `resolveEngine failed at MBJS_NewCModule`. Never assume the canonical
+path works:
+
+```bash
+bash script/pick_engine.sh            # prints a binary that loads all plugins
+bash script/regress.sh                # suite; auto-picks the engine for you
+bash script/regress.sh path/to/mbjs.exe
+```
+
+`selftest/plugin-load.js` is the canary for that failure mode (it loads every
+native module and counts its exports), and it is the first test in the suite.
+
 ## Running the demo
 
 ```bash
+cd examples/sevm-notes                 # canonical example: offline-first Notes PWA
+mbjs.exe -m src/server.js              # -> http://127.0.0.1:8080
+
+# or the older items demo (AOT/JIT build artifacts live there)
 cd examples/sevm-app
 mbjs.exe -m src/server.js
 
@@ -110,18 +131,22 @@ Endpoints:
 |----------|--------|-------|
 | `takegawa` (TGPM) | ✅ | separate repo/tool (`Archana-Berry-Studio/takegawa`) |
 | `libdynalib` | ✅ 107/107 test | C99 dynamic loader across `.so`/`.dll`/`.lbrct`; also in repo `Archana-Berry-Studio/libmochiberry` |
-| `mochi_modules/mochinode_net` | ✅ | blocking TCP/HTTP server (Winsock2) |
+| `mochi_modules/mochinode_net` | ✅ | non-blocking TCP/HTTP server (Winsock2); `WSAEWOULDBLOCK` is a distinct sentinel, never EOF |
 | `mochi_modules/mochinode_sqlite` | ✅ | SQLite bridge (sqlite3 3.50.4, prepared stmt) |
 | `mochi_modules/mochinode_dynalib` | ✅ | `dynalib()` -> JS bridge (embedded libdynalib, JIT trampoline) |
 | `node_modules/*` | ✅ | shims `node:http`, `node:sqlite`, `node:events`, `node:fs`, Express, dynalib |
-| Vue SPA | ✅ | `public/index.html` + `vue.global.prod.js` (offline) |
+| Notes PWA | ✅ | `examples/sevm-notes/` — Vue 3 SPA + service worker + IndexedDB outbox |
 | demo HTTP | ✅ | `examples/sevm-app/src/server.js` -> port 8080 |
+| `selftest/` + `script/regress.sh` | ✅ 21/21 | per-subsystem verdict lines (`ALL_OK`), one runner, auto-picks a working engine |
 
 ## Agent & shim workflow
 
 - `AGENTS.md` holds the architecture contract for agents: the `mochi_modules/`
   vs `node_modules/` boundary, new-module layout, ABI/dynalib rules, and the
-  gap-driven flow.
+  gap-driven flow. §8 is the running list of engine quirks learned the hard
+  way — extend it after every new measurement, never guess.
+- `selftest/` holds one file per subsystem (verdict token `ALL_OK`); run the
+  whole set with `script/regress.sh`, which auto-picks a working engine.
 - `MISSING_SHIMS.json` records existing and still-missing shims.
 - `python script/scaffold_shim.py <name> mochi` scaffolds a native-first module;
   mode `node` scaffolds a JS-first hybrid package.
