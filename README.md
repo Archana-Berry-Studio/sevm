@@ -132,6 +132,7 @@ Endpoints:
 | `takegawa` (TGPM) | ✅ | separate repo/tool (`Archana-Berry-Studio/takegawa`) |
 | `libdynalib` | ✅ 107/107 test | C99 dynamic loader across `.so`/`.dll`/`.lbrct`; also in repo `Archana-Berry-Studio/libmochiberry` |
 | `mochi_modules/mochinode_net` | ✅ | non-blocking TCP/HTTP server (Winsock2); `WSAEWOULDBLOCK` is a distinct sentinel, never EOF |
+| `node_modules/net` | ✅ | HTTP surface: request framing, keep-alive (2 s idle, 100-req cap) and pipelining |
 | `mochi_modules/mochinode_sqlite` | ✅ | SQLite bridge (sqlite3 3.50.4, prepared stmt) |
 | `mochi_modules/mochinode_dynalib` | ✅ | `dynalib()` -> JS bridge (embedded libdynalib, JIT trampoline) |
 | `node_modules/*` | ✅ | shims `node:http`, `node:sqlite`, `node:events`, `node:fs`, Express, dynalib |
