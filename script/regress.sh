@@ -56,8 +56,24 @@ if [ -x "$PY" ] || command -v "$PY" >/dev/null 2>&1; then
     printf '    %s\n' "$race"
     fail=$((fail+1)); failed="$failed net-split-send-race"
   fi
+  # --- keep-alive / pipelining / big-body / slow-client stress ------------
+  # The serve loop used to close every socket after one response even when the
+  # client asked for HTTP/1.1 keep-alive, so request #2 on a reused socket died
+  # with ConnectionAbortedError. measure_net3.py covers keep-alive reuse,
+  # 20 concurrent clients, a 256 KB POST body, split-send POST and a 1.5 s
+  # silent client.
+  stress=$("$PY" script/measure_net3.py "$engine_native" 2>&1)
+  if printf '%s' "$stress" | grep -qE 'NET3_ALL_OK'; then
+    printf '%-26s PASS\n' "net-keepalive-stress"
+    pass=$((pass+1))
+  else
+    printf '%-26s FAIL\n' "net-keepalive-stress"
+    printf '%s\n' "$stress" | grep -E 'FAIL|TOTAL' | head -3 | sed 's/^/    /'
+    fail=$((fail+1)); failed="$failed net-keepalive-stress"
+  fi
 else
   echo "net-split-send-race       SKIP (no python)"
+  echo "net-keepalive-stress      SKIP (no python)"
 fi
 
 echo "----"

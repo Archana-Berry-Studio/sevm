@@ -8,13 +8,34 @@
  * host-driven remote debugger) responsive instead of parking the only
  * thread inside accept().  The native plugin is an engine plugin, the
  * framing lives in lib/http.js.
+ *
+ * HTTP/1.1 keep-alive is honoured: a connection is reused while the client
+ * asks for it and answers within KEEPALIVE_IDLE_MS.  Pipelined requests
+ * (several in one TCP segment) are served from the same buffer without
+ * touching the socket again.
  */
 
 import { loadNative } from '../mochinode/index.js';
-import { parseRequest, makeResponse } from './lib/http.js';
+import { parseRequest, makeResponse, wantsKeepAlive } from './lib/http.js';
 import { setTimeout as osSetTimeout } from 'mbjs:os';
 
 const native = await loadNative('mochinode_net.dll');
+
+const KEEPALIVE_IDLE_MS = 2000;   /* idle gap before a kept socket is closed */
+const MAX_REQ_PER_CONN = 100;     /* defensive cap: no connection pins us */
+
+/* Locate the next complete request in `buf`; return {req, rest} or null. */
+function tryTakeRequest(buf) {
+    const i = buf.indexOf('\r\n\r\n');
+    if (i < 0) return null;
+    const bodyStart = i + 4;
+    const head = buf.slice(0, i);
+    const cl = /content-length:\s*(\d+)/i.exec(head);
+    const needBody = cl ? parseInt(cl[1], 10) : 0;
+    if (buf.length - bodyStart < needBody) return null;
+    const raw = buf.slice(0, bodyStart + needBody);
+    return { req: parseRequest(raw), rest: buf.slice(bodyStart + needBody) };
+}
 
 export function createServer(handler) {
     const server = {
@@ -36,49 +57,59 @@ export function createServer(handler) {
                     continue;
                 }
 
-                let raw = '';
-                const marker = '\r\n\r\n';
-                let bodyStart = -1, needBody = 0;
+                let buf = '';
+                let served = 0;
                 /* A client that connects and never sends a request must not
-                   pin the only serve-loop thread forever. */
-                const deadline = Date.now() + 2500;
+                   pin the only serve-loop thread forever.  The first request
+                   waits longer (a client may be slow to speak); later ones on
+                   a kept socket only get the idle gap. */
+                let deadline = Date.now() + 2500;
+
                 for (;;) {
-                    const chunk = native.httpRead(conn, 16384);
-                    if (chunk === undefined) break;     /* EOF or socket error */
-                    if (chunk === -2) {
-                        /* WSAEWOULDBLOCK: nothing has arrived yet. NOT EOF —
-                           breaking here closed the socket while the request was
-                           still inbound and the connection died with RST. */
-                        if (Date.now() > deadline) break;
-                        await new Promise(r => osSetTimeout(r, 1));
-                        continue;
+                    let taken = tryTakeRequest(buf);
+                    if (!taken) {
+                        const chunk = native.httpRead(conn, 16384);
+                        if (chunk === undefined) break;    /* EOF or socket error */
+                        if (chunk === -2) {
+                            /* WSAEWOULDBLOCK: nothing has arrived yet. NOT EOF —
+                               breaking here closed the socket while a request
+                               was still inbound and the connection died with
+                               RST. */
+                            if (Date.now() > deadline) break;
+                            await new Promise(r => osSetTimeout(r, 1));
+                            continue;
+                        }
+                        buf += chunk;
+                        taken = tryTakeRequest(buf);
+                        if (!taken) {
+                            /* headers incomplete or body unfinished */
+                            if (Date.now() > deadline) break;
+                            continue;
+                        }
                     }
-                    raw += chunk;
-                    if (bodyStart < 0) {
-                        const i = raw.indexOf(marker);
-                        if (i < 0) continue;          /* headers not complete */
-                        bodyStart = i + 4;
-                        const head = raw.slice(0, i);
-                        const cl = /content-length:\s*(\d+)/i.exec(head);
-                        needBody = cl ? parseInt(cl[1], 10) : 0;
+
+                    const { req, rest } = taken;
+                    buf = rest;
+                    served++;
+
+                    const keepAlive = wantsKeepAlive(req) && served < MAX_REQ_PER_CONN;
+                    const res = makeResponse(native.httpWrite, conn, keepAlive);
+
+                    try {
+                        await server.handler(req, res);
+                    } catch (e) {
+                        if (typeof e === 'object' && e && e.message) {
+                            res.statusCode = 500;
+                            res.json({ error: String(e.message) });
+                        }
                     }
-                    if (raw.length - bodyStart >= needBody) break;   /* body done */
-                    if (Date.now() > deadline) break;   /* oversized body: bail */
+
+                    if (!keepAlive) break;
+                    /* next request on this socket: only the idle gap counts */
+                    deadline = Date.now() + KEEPALIVE_IDLE_MS;
                 }
 
-                const req = parseRequest(raw);
-                const res = makeResponse(native.httpWrite, conn);
-
-                try {
-                    await server.handler(req, res);
-                } catch (e) {
-                    if (typeof e === 'object' && e && e.message) {
-                        res.statusCode = 500;
-                        res.json({ error: String(e.message) });
-                    }
-                } finally {
-                    native.httpClose(conn);
-                }
+                native.httpClose(conn);
             }
         },
     };

@@ -42,7 +42,7 @@ export function parseRequest(raw) {
     const body = sep >= 0 ? raw.slice(sep + 4) : '';
 
     const lines = head.split('\r\n');
-    const [method, target = '/'] = (lines[0] || '').split(/\s+/);
+    const [method, target = '/', version = '1.1'] = (lines[0] || '').split(/\s+/);
 
     const headers = Object.create(null);
     for (let i = 1; i < lines.length; i++) {
@@ -63,13 +63,26 @@ export function parseRequest(raw) {
         }
     }
 
-    return { method, url: target, path, query, headers, body };
+    return { method, url: target, path, query, headers, body, version };
 }
 
-export function makeResponse(write, conn) {
+/* Should this connection be reused after the response?  HTTP/1.1 keeps it
+ * open by default; HTTP/1.0 only when the client asked; either is vetoed by
+ * an explicit `Connection: close`. */
+export function wantsKeepAlive(req) {
+    const c = String(req && req.headers && req.headers['connection'] || '')
+        .toLowerCase();
+    if (c.indexOf('close') >= 0) return false;
+    if (c.indexOf('keep-alive') >= 0) return true;
+    return String(req && req.version || '1.1') !== '1.0';
+}
+
+export function makeResponse(write, conn, keepAlive) {
     let statusCode = 200;
     const headers = Object.create(null);
     let ended = false;
+    /* tell the client the truth about the socket it is holding */
+    headers['connection'] = keepAlive ? 'keep-alive' : 'close';
 
     const res = {
         get statusCode() { return statusCode; },
