@@ -483,6 +483,11 @@ static int file_readable(const char *path)
 }
 #endif
 
+/* The last loader error, kept in static storage: the caller reads *perr after
+ * dynalib_open() returns, so a stack buffer would be dead bytes by then
+ * (which is exactly the garbage the JS bridge used to surface). */
+static char s_dynalib_load_err[256];
+
 DynalibModule *dynalib_open(const char *path, DynalibFormat fmt_hint,
                             const char **perr)
 {
@@ -517,10 +522,10 @@ DynalibModule *dynalib_open(const char *path, DynalibFormat fmt_hint,
     {
         HMODULE h = LoadLibraryA(load);
         if (!h) {
-            char buf[256];
-            snprintf(buf, sizeof buf, "LoadLibrary failed (err=%lu): %s",
+            snprintf(s_dynalib_load_err, sizeof s_dynalib_load_err,
+                     "LoadLibrary failed (err=%lu): %s",
                      (unsigned long)GetLastError(), load);
-            if (perr) *perr = buf;
+            if (perr) *perr = s_dynalib_load_err;
             free(m);
             return NULL;
         }

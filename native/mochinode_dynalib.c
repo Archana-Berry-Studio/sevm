@@ -47,6 +47,11 @@ typedef struct {
     DynalibModule *mod;
 } ModSlot;
 
+/* String arguments are pinned for the lifetime of the symbol slot: the C
+ * side may read them while the call ran, and freeing them earlier would hand
+ * out a dangling char*. Freed again in dl_free_symbol(). */
+#define DL_MAX_PINNED 16
+
 typedef struct {
     int            used;
     DynalibSymbol *sym;
@@ -54,6 +59,8 @@ typedef struct {
     void          *stub_end;
     DynalibAbiSpec abi;
     int            has_abi;   /* 0 = raw call, no type contract given */
+    char          *pinned[DL_MAX_PINNED];
+    int            pinned_n;
 } SymSlot;
 
 static ModSlot g_modules[MAX_MODULES];
@@ -422,6 +429,41 @@ static int dl_reg_slots(DynalibAbiKind kind)
     }
 }
 
+/* A JS string in a pointer position becomes a char* the callee can read.
+ * Without this the value fell through to ToFloat64() and a string turned into
+ * NaN -> 0x8000000000000000, and myberry_greet's snprintf segfaulted. */
+static int dl_pin_string(MBJSContext *ctx, SymSlot *s, MBJSValueConst v,
+                         uint64_t *out)
+{
+    const char *cs;
+    size_t n;
+    char *dup;
+
+    cs = rt.ToCStringLen(ctx, &n, v);
+    if (!cs)
+        return -1;
+    if (n >= (size_t)0x400) { rt.FreeCString(ctx, cs); return -1; }
+    dup = (char *)malloc(n + 1);
+    if (!dup) { rt.FreeCString(ctx, cs); return -1; }
+    memcpy(dup, cs, n);
+    dup[n] = '\0';
+    rt.FreeCString(ctx, cs);
+
+    if (s) {
+        if (s->pinned_n >= DL_MAX_PINNED) {
+            /* slot list is full: drop the oldest so the newest call still works */
+            int k;
+            free(s->pinned[0]);
+            for (k = 0; k < s->pinned_n - 1; k++)
+                s->pinned[k] = s->pinned[k + 1];
+            s->pinned_n--;
+        }
+        s->pinned[s->pinned_n++] = dup;
+    }
+    *out = (uint64_t)(uintptr_t)dup;
+    return 0;
+}
+
 static int dl_marshal_arg(MBJSContext *ctx, MBJSValueConst v, uint8_t type,
                            uint64_t *out)
 {
@@ -531,11 +573,18 @@ static MBJSValue dl_call_symbol(MBJSContext *ctx, MBJSValueConst this_val,
 
     memset(a, 0, sizeof a);
     for (i = 0; i < n; i++) {
+        MBJSValueConst v_arg;
         uint8_t t = (i < (long)s->abi.arg_count) ? s->abi.arg_types[i]
                                                   : (uint8_t)DYNALIB_T_U64;
         if (argc < (int)(i + 2))
             break;
-        if (dl_marshal_arg(ctx, argv[i + 2], t, &a[i]) < 0) {
+        v_arg = argv[i + 2];
+        if (MBJS_IsString(v_arg) && t != DYNALIB_T_F32 && t != DYNALIB_T_F64) {
+            if (dl_pin_string(ctx, s, v_arg, &a[i]) < 0) {
+                set_error("cannot pin string argument");
+                return MBJS_NewFloat64(ctx, 0.0);
+            }
+        } else if (dl_marshal_arg(ctx, argv[i + 2], t, &a[i]) < 0) {
             set_error("cannot marshal argument");
             return MBJS_NewFloat64(ctx, 0.0);
         }
@@ -564,6 +613,7 @@ static MBJSValue dl_free_symbol(MBJSContext *ctx, MBJSValueConst this_val,
                                 int argc, MBJSValueConst *argv)
 {
     long id = -1;
+    int pi;
     SymSlot *s;
     (void)this_val; (void)ctx;
     if (argc < 1 || arg_int(ctx, argv[0], &id) < 0)
@@ -573,6 +623,9 @@ static MBJSValue dl_free_symbol(MBJSContext *ctx, MBJSValueConst this_val,
         if (s->stub)
             dynalib_trampoline_free(s->stub, s->stub_end);
         dynalib_symbol_free(s->sym);
+        for (pi = 0; pi < s->pinned_n; pi++)
+            free(s->pinned[pi]);
+        s->pinned_n = 0;
         s->used = 0;
         s->sym = NULL;
         s->stub = NULL;
