@@ -8,13 +8,14 @@ shipped executable is fat (~1.86 MB) and why it still needs the JavaScript
 parser inside the engine.
 
 This directory holds the replacement toolchain.  It compiles **every**
-reachable module to bytecode, embeds **no JS source**, and links an engine
-profile built with the parser **removed**.
+reachable module to bytecode and embeds **no JS source**.  The default profile
+is full-feature (parser enabled, Date/Proxy/Map/Set/Temporal available);
+`SEVM_AOT_PROFILE=lean` keeps the old parser-free size-optimised profile.
 
 ## Pipeline
 
 ```
-build-sevm-aot.sh  -> libmbjs-sevm-aot.a   parser-free engine profile
+build-sevm-aot.sh  -> libmbjs-sevm-aot.a   full engine profile (lean optional)
 build-mbjsc.sh     -> mbjsc_v29/mbjsc.exe  bytecode compiler, rebuilt to v29
 build-lean.js      -> build_ex/lean/lean_bundle.h + lean_host.c
 link-aot.sh        -> build_ex/<name>.exe  (links host + engine archive)
@@ -36,12 +37,11 @@ specifiers resolve against the module registry instead of the file system.
 
 ## Feature set
 
-The engine profile is built with `-DMBJS_DISABLE_PARSER` and the
-`MBJS_NO_*` guards for the features the SEVM app does not use (Date, Proxy,
-Map/Set, WeakRef, AToB, Performance, DOMException, Atomics).  **RegExp and
-TypedArrays are kept** — `mochinode/index.js` uses regex literals and
-`mochinode/lib/process.js` uses `Uint8Array`/`ArrayBuffer`.  Dropping either
-breaks the app at compile time.
+The default profile keeps the parser plus Date, RegExp, Proxy, Map/Set,
+TypedArrays, JSON, BigInt and Promise, so `eval`, `new Function`, Temporal
+(via the bundled prelude), Map/Set and Proxy work in the AOT binary.  The
+opt-in lean profile (`SEVM_AOT_PROFILE=lean`) removes the parser and the
+Date/Proxy/MapSet intrinsics while keeping RegExp and TypedArrays.
 
 ## Link flags that matter
 
@@ -61,8 +61,8 @@ breaks the app at compile time.
 | modules compiled to bytecode | 1 (entry only) | 8 / 8          |
 | embedded JS source           | 210 KB         | 0              |
 | embedded DLL / assets        | 204 + 178 KB   | 0 (from disk)  |
-| parser in engine             | yes            | no             |
-| stripped size                | 1,861,134 B    | ~828,430 B     |
+| parser in engine             | yes            | yes (full) / no (lean) |
+| stripped size                | 1,861,134 B    | 1,112,590 B (full) / ~828,430 B (lean) |
 
 Verified end-to-end on port 8099: `/api/health`, `/api/dynalib/float?v=N`
 (native `msvcrt!sqrt`), `/api/items` (SQLite) all return 200.

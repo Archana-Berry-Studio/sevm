@@ -2,7 +2,7 @@
   "name": "mochijsnative",
   "version": "0.4.0",
   "type": "native-engine-plugin",
-  "description": "AOT/JIT + WASM native bridge (eval, jit*, runtime*, value*, context*, hostBase/hostExport/lastError)",
+  "description": "AOT/JIT + WASM native bridge (eval, jit*, runtime*, value*, context*, hostBase/hostExport/lastError) + the whole mochimulti governor surface merged into ONE DLL",
   "status": "verified",
   "entry_point": "mbjs_init_module",
   "runtime_exports": [
@@ -72,9 +72,86 @@
     "handleStats",
     "promiseNew"
   ],
-  "sources": [
-    "native/mochijsnative.c"
+  "governor_exports": [
+    "cores",
+    "hostInfo",
+    "errorCodes",
+    "governorVersion",
+    "poolNew",
+    "poolPost",
+    "broadcast",
+    "poll",
+    "poolTerminate",
+    "poolSize",
+    "workerKill",
+    "workers",
+    "reply",
+    "ioMode",
+    "ioSetMode",
+    "ioRead",
+    "ioWrite",
+    "ioAwait",
+    "ioCancel",
+    "ioStat",
+    "globalSet",
+    "globalGet",
+    "globalVersion",
+    "globalDelete",
+    "globalKeys",
+    "globalSnapshot",
+    "contexts",
+    "contextRevoke",
+    "mutexNew",
+    "mutexDelete",
+    "mutexAcquire",
+    "mutexRelease",
+    "mutexes",
+    "limits",
+    "setLimits",
+    "inventory",
+    "stats",
+    "watchdog",
+    "reset"
   ],
+  "governor_js_surface": [
+    "multiworkers",
+    "multiio",
+    "globalContext",
+    "control",
+    "fullStats",
+    "multi",
+    "governor"
+  ],
+  "sources": [
+    "native/mochijsnative.c",
+    "native/mochimulti.c"
+  ],
+  "merge": {
+    "guest": "mochimulti",
+    "defines": [
+      "MM_MERGE_MOCHIMULTI",
+      "MM_MERGE_INTO_MOCHIJSNATIVE"
+    ],
+    "extra_sources": [
+      "E:/sevm/libdynalib/dynalib.c",
+      "E:/sevm/libdynalib/dynalib_abi.c",
+      "E:/sevm/libdynalib/dynalib_trampoline.c"
+    ],
+    "flags": "-O2 -shared -static -static-libgcc",
+    "collision_rule": "host exports 65 names, guest 39; the only shared name is `version`, which the merge renames to `governorVersion` (both stay reachable)",
+    "one_state_rule": "the friendly JS helpers are owned by this wrapper on top of the same handle, so there is exactly one worker table / mutex arbiter / global context / limit set",
+    "verified_by": [
+      "selftest/mochijsnative-onedll.js (13 passed, 0 failed)",
+      "selftest/mochijsnative-singlestate.js (22 passed, 0 failed)",
+      "selftest/mochijsnative-governor.js (26 passed, 0 failed)",
+      "selftest/mm-t9-io.js (18 passed, 0 failed)",
+      "selftest/mm-t10-onedll-worker.js (19 passed, 0 failed)",
+      "selftest/mm-t11-mutex-time.js (8 passed, 0 failed)",
+      "selftest/mm-t12-observability.js (18 passed, 0 failed)",
+      "selftest/mm-t13-global-ttl.js (11 passed, 0 failed)",
+      "selftest/mm-t14-post-failclosed.js (12 passed, 0 failed)"
+    ]
+  },
   "headers": [
     "include/mochijsnative_abi.h"
   ],

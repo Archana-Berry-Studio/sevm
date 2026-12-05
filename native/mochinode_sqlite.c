@@ -49,6 +49,7 @@ typedef const unsigned char *(*sq_col_text_t)(sqlite3_stmt *, int);
 typedef const void *(*sq_col_blob_t)(sqlite3_stmt *, int);
 typedef int (*sq_col_bytes_t)(sqlite3_stmt *, int);
 typedef int (*sq_col_int_t)(sqlite3_stmt *, int);
+typedef long long (*sq_col_int64_t)(sqlite3_stmt *, int);
 typedef double (*sq_col_double_t)(sqlite3_stmt *, int);
 typedef int (*sq_col_type_t)(sqlite3_stmt *, int);
 typedef int (*sq_finalize_t)(sqlite3_stmt *);
@@ -62,6 +63,8 @@ typedef int (*sq_bind_int_t)(sqlite3_stmt *, int, int);
 typedef int (*sq_bind_int64_t)(sqlite3_stmt *, int, long long);
 typedef int (*sq_bind_double_t)(sqlite3_stmt *, int, double);
 typedef int (*sq_bind_null_t)(sqlite3_stmt *, int);
+typedef int (*sq_bind_blob_t)(sqlite3_stmt *, int, const void *, int,
+                              void (*)(void *));
 typedef int (*sq_reset_t)(sqlite3_stmt *);
 typedef int (*sq_clear_bindings_t)(sqlite3_stmt *);
 typedef int (*sq_bind_parameter_count_t)(sqlite3_stmt *);
@@ -77,6 +80,7 @@ static sq_col_text_t   sq_col_text;
 static sq_col_blob_t   sq_col_blob;
 static sq_col_bytes_t  sq_col_bytes;
 static sq_col_int_t    sq_col_int;
+static sq_col_int64_t  sq_col_int64;
 static sq_col_double_t sq_col_double;
 static sq_col_type_t   sq_col_type;
 static sq_finalize_t   sq_finalize;
@@ -89,6 +93,7 @@ static sq_bind_int_t   sq_bind_int;
 static sq_bind_int64_t sq_bind_int64;
 static sq_bind_double_t sq_bind_double;
 static sq_bind_null_t  sq_bind_null;
+static sq_bind_blob_t  sq_bind_blob;
 static sq_reset_t      sq_reset;
 static sq_clear_bindings_t sq_clear_bindings;
 static sq_bind_parameter_count_t sq_bind_parameter_count;
@@ -139,6 +144,7 @@ static int sq_load(void)
     SQ_SYM(sq_col_blob, "sqlite3_column_blob");
     SQ_SYM(sq_col_bytes, "sqlite3_column_bytes");
     SQ_SYM(sq_col_int, "sqlite3_column_int");
+    SQ_SYM(sq_col_int64, "sqlite3_column_int64");
     SQ_SYM(sq_col_double, "sqlite3_column_double");
     SQ_SYM(sq_col_type, "sqlite3_column_type");
     SQ_SYM(sq_finalize, "sqlite3_finalize");
@@ -151,6 +157,7 @@ static int sq_load(void)
     SQ_SYM(sq_bind_int64, "sqlite3_bind_int64");
     SQ_SYM(sq_bind_double, "sqlite3_bind_double");
     SQ_SYM(sq_bind_null, "sqlite3_bind_null");
+    SQ_SYM(sq_bind_blob, "sqlite3_bind_blob");
     SQ_SYM(sq_reset, "sqlite3_reset");
     SQ_SYM(sq_clear_bindings, "sqlite3_clear_bindings");
     SQ_SYM(sq_bind_parameter_count, "sqlite3_bind_parameter_count");
@@ -340,6 +347,15 @@ static MBJSValue sq_col_blob_hex_fn(MBJSContext *ctx, MBJSValueConst this_val,
     return out;
 }
 
+/* columnInt(stmt, i) -> number (full 64-bit INTEGER value).
+ *
+ * WHY column_int64 and not column_int: sqlite3_column_int returns a 32-bit
+ * int, so a real 64-bit INTEGER column (a millisecond timestamp such as
+ * signal_meta.signed_prekey_rotation_ts, or a big id) came back truncated to
+ * its low 32 bits — 1796102983494 was read back as 806345891. bindInt()
+ * already writes the full 64-bit value, so the read side must match or every
+ * persisted ms timestamp silently rots. MBJS_NewInt64 keeps the value exact
+ * as a JS number while the magnitude stays under 2^53. */
 static MBJSValue sq_col_int_fn(MBJSContext *ctx, MBJSValueConst this_val,
                                 int argc, MBJSValueConst *argv)
 {
@@ -348,8 +364,9 @@ static MBJSValue sq_col_int_fn(MBJSContext *ctx, MBJSValueConst this_val,
     (void)this_val;
     if (argc < 2 || js_to_ptr(ctx, argv[0], &st) < 0 ||
         rt.ToFloat64(ctx, &idx, argv[1]) < 0)
-        return MBJS_NewInt32(ctx, 0);
-    return MBJS_NewInt32(ctx, sq_col_int((sqlite3_stmt *)st, (int)idx));
+        return MBJS_NewInt64(ctx, 0);
+    (void)sq_col_int;
+    return MBJS_NewInt64(ctx, sq_col_int64((sqlite3_stmt *)st, (int)idx));
 }
 
 static MBJSValue sq_col_double_fn(MBJSContext *ctx, MBJSValueConst this_val,
@@ -480,6 +497,47 @@ static MBJSValue sq_bind_null_fn(MBJSContext *ctx, MBJSValueConst this_val,
     return MBJS_NewInt32(ctx, sq_bind_null((sqlite3_stmt *)st, (int)idx));
 }
 
+static int sq_hex_digit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static MBJSValue sq_bind_blob_fn(MBJSContext *ctx, MBJSValueConst this_val,
+                                 int argc, MBJSValueConst *argv)
+{
+    void *st = NULL;
+    double idx = 0;
+    const char *hex;
+    size_t len = 0, i;
+    unsigned char *buf;
+    int rc;
+    (void)this_val;
+    if (argc < 3 || js_to_ptr(ctx, argv[0], &st) < 0 ||
+        rt.ToFloat64(ctx, &idx, argv[1]) < 0)
+        return MBJS_NewInt32(ctx, -1);
+    hex = rt.ToCStringLen(ctx, &len, argv[2]);
+    if (!hex || (len % 2) != 0)
+        return MBJS_NewInt32(ctx, -1);
+    buf = (unsigned char *)malloc(len / 2 + 1);
+    if (!buf) {
+        rt.FreeCString(ctx, hex);
+        return MBJS_NewInt32(ctx, -1);
+    }
+    for (i = 0; i < len / 2; i++) {
+        int hi = sq_hex_digit(hex[i * 2]);
+        int lo = sq_hex_digit(hex[i * 2 + 1]);
+        buf[i] = (unsigned char)((hi < 0 || lo < 0) ? 0 : ((hi << 4) | lo));
+    }
+    rc = sq_bind_blob((sqlite3_stmt *)st, (int)idx, buf, (int)(len / 2),
+                      SQLITE_TRANSIENT);
+    free(buf);
+    rt.FreeCString(ctx, hex);
+    return MBJS_NewInt32(ctx, rc);
+}
+
 /* reset(stmt) -> rc  (reuse a prepared statement for the next row batch) */
 static MBJSValue sq_reset_fn(MBJSContext *ctx, MBJSValueConst this_val,
                              int argc, MBJSValueConst *argv)
@@ -519,7 +577,7 @@ static MBJSValue sq_bind_parameter_count_fn(MBJSContext *ctx,
 /* module plumbing                                                     */
 /* ------------------------------------------------------------------ */
 
-#define SQ_TAB_LEN 22
+#define SQ_TAB_LEN 23
 
 static const MBJSCFunctionListEntry sq_tab[SQ_TAB_LEN] = {
     MBJS_CFUNC_DEF("version", 0, sq_version_fn),
@@ -541,6 +599,7 @@ static const MBJSCFunctionListEntry sq_tab[SQ_TAB_LEN] = {
     MBJS_CFUNC_DEF("bindInt", 3, sq_bind_int_fn),
     MBJS_CFUNC_DEF("bindDouble", 3, sq_bind_double_fn),
     MBJS_CFUNC_DEF("bindNull", 2, sq_bind_null_fn),
+    MBJS_CFUNC_DEF("bindBlob", 3, sq_bind_blob_fn),
     MBJS_CFUNC_DEF("reset", 1, sq_reset_fn),
     MBJS_CFUNC_DEF("clearBindings", 1, sq_clear_bindings_fn),
     MBJS_CFUNC_DEF("bindParameterCount", 1, sq_bind_parameter_count_fn),

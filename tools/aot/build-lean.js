@@ -57,7 +57,9 @@ try {
 /* The prebuilt mbjsc.exe in the engine tree is stale (bytecode v27 vs the
    engine's v29).  tools/aot/build-mbjsc.sh rebuilds it from the same source
    tree with the same feature guards. */
-const MBJSC = 'E:/sevm/build_ex/mbjsc_v29/mbjsc.exe';
+const MBJSC = envValue('MBJS_AOT_COMPILER') || 'E:/sevm/build_ex/mbjsc_v29_full/mbjsc.exe';
+const TEMPORAL_PRELUDE = envValue('SEVM_TEMPORAL_PRELUDE') ||
+    'E:/bcf/mochiberry/patches/patch_temporal_min.js';
 const NATIVE_EXT = /\.(dll|so|dylib|lbrct|exe)$/i;
 /* Mirrors node_modules/mochinode/index.js BUILTIN_ALIASES.  mochinode's
    require() applies this map BEFORE calling __MOCHI_MODULE_NAME__, so the
@@ -77,6 +79,11 @@ const JS_EXT = /\.(js|mjs|cjs)$/i;
 
 function envFlag(name) {
     try { return exec('echo %' + name + '%').stdout.trim(); } catch (e) { return ''; }
+}
+
+function envValue(name) {
+    const v = envFlag(name);
+    return v && v.charAt(0) !== '%' ? v : '';
 }
 
 function exec(command) {
@@ -396,6 +403,30 @@ function compileModule(source, moduleName, tag) {
        re-parsing a C file that is only 6.7x larger than its payload. */
     const cmd = 'cd /d ' + q(ROOT) + ' && ' + q(MBJSC) + ' -b ' +
                 COMPILE_FLAGS.join(' ') + ' -m -n ' + q(moduleName) +
+                ' -o ' + q(cPath) + ' ' + q(srcPath);
+    const r = exec(cmd);
+    if (r.code !== 0) {
+        throw new Error('mbjsc failed for ' + moduleName + '\n' + r.stdout);
+    }
+    const bytes = readBytes(cPath);
+    writeBytes(cacheFile, bytes);
+    cacheMisses++;
+    return bytes;
+}
+
+function compileClassic(source, moduleName, tag) {
+    const key = fnv(source + '\n@@' + moduleName + '\n@@' + compilerStamp() +
+                         '\n@@' + COMPILE_FLAGS.join(' ') + '\n@@classic');
+    const cacheFile = join(CACHE, key + '.mbc');
+    if (fileExists(cacheFile)) {
+        cacheHits++;
+        return readBytes(cacheFile);
+    }
+    const srcPath = join(WORK, 'src_' + tag + '.js');
+    const cPath = join(WORK, 'mod_' + tag + '.mbc');
+    writeText(srcPath, source);
+    const cmd = 'cd /d ' + q(ROOT) + ' && ' + q(MBJSC) + ' -b ' +
+                COMPILE_FLAGS.join(' ') + ' -C -P -n ' + q(moduleName) +
                 ' -o ' + q(cPath) + ' ' + q(srcPath);
     const r = exec(cmd);
     if (r.code !== 0) {
@@ -2097,6 +2128,11 @@ int main(int argc, char **argv)
   MBJS_FreeValue(ctx, globals);
 
   mbjs_std_add_helpers(ctx, argc, argv);
+  mbjs_std_eval_binary(ctx, lean_temporal_prelude, lean_temporal_prelude_size, 0);
+  if (MBJS_HasException(ctx)) {
+    lean_trace("lean: temporal prelude failed\\n");
+    mbjs_std_dump_error(ctx);
+  }
 #if defined(LEAN_DEBUG_BUILD)
   /* Level 3: the remote debugger.  The socket thread never touches the
      engine; commands that need JS are queued for the main thread. */
@@ -2213,6 +2249,9 @@ async function main() {
     exec('if not exist ' + q(WORK) + ' mkdir ' + q(WORK));
     exec('if not exist ' + q(CACHE) + ' mkdir ' + q(CACHE));
 
+    const temporalBytes = compileClassic(readText(TEMPORAL_PRELUDE),
+                                         '__sevm_temporal_prelude', 'temporal');
+
     const collected = collect(ENTRY);
     const root = ROOT;
     const keyByPath = new Map();
@@ -2300,8 +2339,8 @@ async function main() {
        at load time — so the implementation is borrowed, not embedded, and
        only the called symbols are pulled. */
     const ALIAS_BORROW = new Set(
-        (process.env.MB_ALIAS_BORROW || '').split(',').map(s => s.trim()).filter(Boolean));
-    const mbshimPath = __dirname + '/mbshim.cjs';
+        envValue('MB_ALIAS_BORROW').split(',').map(s => s.trim()).filter(Boolean));
+    const mbshimPath = 'E:/sevm/tools/aot/mbshim.cjs';
     function aliasBorrow(b) {
         if (!ALIAS_BORROW.has(b.name)) return null;
         if (!b.symbols.length) return null;
@@ -2377,6 +2416,9 @@ async function main() {
                   cString(bakes[i].symbols.join(',')) + ' },\n';
     }
     header += '};\n\nstatic const size_t lean_bake_count = sizeof(lean_bakes) / sizeof(lean_bakes[0]);\n\n';
+    header += hexArray('lean_temporal_prelude', temporalBytes);
+    header += 'static const unsigned long lean_temporal_prelude_size = ' +
+              temporalBytes.length + ';\n\n';
     header += hexArray('lean_entry', entryBytes);
     header += 'static const unsigned long lean_entry_size = ' + entryBytes.length + ';\n\n';
     header += `

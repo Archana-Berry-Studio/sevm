@@ -1,0 +1,73 @@
+{
+  "name": "mochimulti",
+  "version": "0.1.0",
+  "type": "native-engine-plugin",
+  "description": "OS-controller-grade resource governor: multicore worker threads (one MBJSRuntime per OS thread), blocking + non-blocking IO, process-global key registry, native mutex arbiter. All limits fail closed (MM_WLE/TLE/CLE/MxLE/MLE/IOLE/WKE/REV).",
+  "status": "verified",
+  "entry_point": "mbjs_init_module",
+  "runtime_exports": [
+    "cores",
+    "hostInfo",
+    "version",
+    "errorCodes",
+    "poolNew",
+    "poolPost",
+    "broadcast",
+    "poll",
+    "poolTerminate",
+    "poolSize",
+    "workerKill",
+    "workers",
+    "reply",
+    "ioMode",
+    "ioSetMode",
+    "ioRead",
+    "ioWrite",
+    "ioAwait",
+    "ioCancel",
+    "ioStat",
+    "globalSet",
+    "globalGet",
+    "globalVersion",
+    "globalDelete",
+    "globalKeys",
+    "globalSnapshot",
+    "contexts",
+    "contextRevoke",
+    "mutexNew",
+    "mutexDelete",
+    "mutexAcquire",
+    "mutexRelease",
+    "mutexes",
+    "limits",
+    "setLimits",
+    "inventory",
+    "stats",
+    "watchdog",
+    "reset"
+  ],
+  "sources": [
+    "native/mochimulti.c"
+  ],
+  "binaries": {
+    "x86_64-windows": "lib/mochimulti_x86_64.dll"
+  },
+  "js_binding": "node_modules/mochimulti",
+  "engine": "E:/bcf/mochiberry/build_manual/mbjs.exe",
+  "build": "cmake -S . -B build -G \"MinGW Makefiles\" && cmake --build build",
+  "limits": {
+    "max_threads": 12,
+    "max_workers": 12,
+    "max_contexts": 24,
+    "max_mutexes": 16,
+    "max_messages": 256,
+    "max_io_jobs": 64,
+    "worker_timeout_ms": 5000
+  },
+  "verified_by": [
+    "selftest/mochi-multi.js (32 assertions)",
+    "selftest/mm-t6-stress.js (30-round churn, watchdog kill + reap, revoke)",
+    "selftest/mm-t7-parallel.js (4x600ms in ~620ms wall, CLE fail-closed)",
+    "selftest/mm-t8-esm-import.js (plain ESM import, 44 exports, worker answer)"
+  ]
+}

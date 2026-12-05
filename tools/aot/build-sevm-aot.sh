@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# build-sevm-aot.sh — build the SEVM AOT runtime: a parser-free, feature-pruned
-# MochiBerry engine that can execute pre-compiled bytecode only.
+# build-sevm-aot.sh — build the SEVM AOT runtime: a full-feature MochiBerry
+# engine for pre-compiled bytecode, with an opt-in parser-free lean profile.
 #
 # WHY THIS EXISTS
 # ---------------
@@ -39,17 +39,19 @@
 set -eu
 
 ENGINE="${ENGINE_ROOT:-/e/bcf/mochiberry}"
+PROFILE="${SEVM_AOT_PROFILE:-full}"
 if [ "${SEVM_AOT_DEBUG:-0}" = "1" ]; then
   OUT="${1:-/e/sevm/build_ex/engine_sevm_aot_debug}"
-  # A debug build is the full engine: the parser stays in (the remote
-  # debugger evals expressions with MBJS_Eval), so the binary is larger.
-  # Feature guards below are only applied to the release profile.
   DEFS=""
-else
+elif [ "$PROFILE" = "lean" ]; then
   OUT="${1:-/e/sevm/build_ex/engine_sevm_aot}"
   DEFS="-DMBJS_DISABLE_PARSER \
         -DMBJS_NO_DATE -DMBJS_NO_PROXY -DMBJS_NO_MAPSET \
         -DMBJS_NO_WEAKREF -DMBJS_NO_ATOB \
+        -DMBJS_NO_PERFORMANCE -DMBJS_NO_DOM_EXCEPTION -DMBJS_NO_ATOMICS"
+else
+  OUT="${1:-/e/sevm/build_ex/engine_sevm_aot_full}"
+  DEFS="-DMBJS_NO_WEAKREF -DMBJS_NO_ATOB \
         -DMBJS_NO_PERFORMANCE -DMBJS_NO_DOM_EXCEPTION -DMBJS_NO_ATOMICS"
 fi
 WLDIR="/c/Users/Administrator/AppData/Local/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.MCF.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/mingw64/bin"
@@ -59,13 +61,10 @@ AR="$WLDIR/ar.exe"
 ENGINE_WIN="$(cd "$ENGINE" && pwd -W 2>/dev/null || echo "$ENGINE")"
 OUT_WIN="$(mkdir -p "$OUT" && cd "$OUT" && pwd -W)"
 
-# Feature set actually used by the SEVM app (measured by grepping the JS):
-#   JSON.parse / JSON.stringify (mochinode, net/http, server.js)
-#   BigInt (dynalib bridge)   Promise (async/await everywhere)
-# Everything else is dropped.
-# KEEP: RegExp (mochinode/index.js uses regex literals) and TypedArrays
-# (mochinode/lib/process.js uses Uint8Array/ArrayBuffer).  Dropping either
-# breaks the app at compile time.
+# Full profile keeps Date, RegExp, Proxy, Map/Set, TypedArrays, JSON, BigInt
+# and Promise, and keeps the parser so eval/new Function work.  The opt-in
+# lean profile drops the parser plus Date/Proxy/Map/Set while keeping RegExp,
+# TypedArrays, JSON, BigInt and Promise.
 
 
 if [ "${SEVM_AOT_DEBUG:-0}" = "1" ]; then
@@ -131,4 +130,4 @@ rm -f "$OUT/libmbjs-sevm-aot.a"
 "$AR" rcs "$OUT_WIN/libmbjs-sevm-aot.a" $OBJS
 
 printf '   %-24s %10s\n' "libmbjs-sevm-aot.a" "$(wc -c < "$OUT/libmbjs-sevm-aot.a")"
-echo "[OK] engine profile built in $OUT"
+echo "[OK] engine profile ($PROFILE) built in $OUT"

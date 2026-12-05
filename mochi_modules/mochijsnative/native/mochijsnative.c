@@ -2009,9 +2009,32 @@ static const MBJSCFunctionListEntry mn_tab[MN_TAB_LEN] = {
     MBJS_CFUNC_DEF("promiseNew", 1, mn_promise_new)
 };
 
+#ifdef MM_MERGE_MOCHIMULTI
+/* Governor merged into this DLL (built from mochijsnative.c + mochimulti.c).
+ * mm_setup() resolves mochimulti's host symbols and initialises its state;
+ * the export table is appended to this module so one DLL serves both. */
+extern int mm_setup(void);
+extern const MBJSCFunctionListEntry *mm_export_table(void);
+extern int mm_export_len(void);
+/* merge variants that omit "version" (also exported by this module) */
+extern const MBJSCFunctionListEntry *mm_export_table_merge(void);
+extern int mm_export_len_merge(void);
+#endif
+
 static int mn_mod_init(MBJSContext *ctx, MBJSModuleDef *m)
 {
-    return rt.SetModuleExportList(ctx, m, mn_tab, MN_TAB_LEN);
+    int r = rt.SetModuleExportList(ctx, m, mn_tab, MN_TAB_LEN);
+    if (r != 0)
+        return r;
+#ifdef MM_MERGE_MOCHIMULTI
+    /* The engine runs this callback when the module is instantiated and it
+     * REPLACES the export list, so the governor's real functions must be set
+     * here (SetModuleExportList creates each JS function; AddModuleExportList
+     * only registers names). SetModuleExportList appends per entry, so calling
+     * it twice registers both tables. */
+    r = rt.SetModuleExportList(ctx, m, mm_export_table_merge(), mm_export_len_merge());
+#endif
+    return r;
 }
 
 MBJS_MODULE_EXTERN MBJSModuleDef *mbjs_init_module(MBJSContext *ctx,
@@ -2019,6 +2042,10 @@ MBJS_MODULE_EXTERN MBJSModuleDef *mbjs_init_module(MBJSContext *ctx,
 {
     const char *missing;
     MBJSModuleDef *m;
+#ifdef MM_MERGE_MOCHIMULTI
+    if (mm_setup() != 0)
+        return NULL;
+#endif
     missing = mbjs_runtime_resolve(&rt);
     if (missing)
         return NULL;
@@ -2030,5 +2057,12 @@ MBJS_MODULE_EXTERN MBJSModuleDef *mbjs_init_module(MBJSContext *ctx,
         return NULL;
     if (rt.AddModuleExportList(ctx, m, mn_tab, MN_TAB_LEN) != 0)
         return NULL;
+#ifdef MM_MERGE_MOCHIMULTI
+    /* Declare the governor export NAMES here (AddModuleExportList registers
+     * names); mn_mod_init then fills their values with SetModuleExportList,
+     * which fails on any name not declared. */
+    if (rt.AddModuleExportList(ctx, m, mm_export_table_merge(), mm_export_len_merge()) != 0)
+        return NULL;
+#endif
     return m;
 }
